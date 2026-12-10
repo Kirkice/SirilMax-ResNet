@@ -7,7 +7,21 @@ from torch.nn import functional as F
 
 from .images import PREPROCESSING
 
-ARCHITECTURE = "residual-unet-6x3-v1"
+LEGACY_ARCHITECTURE = "residual-unet-6x3-v1"
+ARCHITECTURE = "residual-unet-6x3-headroom-v2"
+
+
+def bounded_residual(baseline: torch.Tensor, delta: torch.Tensor) -> torch.Tensor:
+    """Use the linear residual up to a smooth shoulder in each available direction."""
+    positive = delta >= 0
+    room = torch.where(positive, 1 - baseline, baseline)
+    magnitude = torch.where(positive, delta, -delta)
+    knee = 0.75 * room
+    tail = (magnitude - knee).clamp_min(0)
+    span = room - knee
+    shoulder = tail * span * (span.square() + tail.square()).clamp_min(1e-12).rsqrt()
+    change = magnitude - tail + shoulder
+    return baseline + torch.where(positive, change, -change)
 
 
 class ResidualBlock(nn.Module):
@@ -31,8 +45,9 @@ class Up(nn.Module):
 
 
 class ResidualUNet(nn.Module):
-    def __init__(self, width: int = 32):
+    def __init__(self, width: int = 32, architecture: str = ARCHITECTURE):
         super().__init__()
+        self.architecture = architecture
         channels = [width * i for i in (1, 2, 3, 4)]
         self.stem = nn.Sequential(nn.Conv2d(6, width, 3, padding=1), ResidualBlock(width))
         self.down = nn.ModuleList(nn.Sequential(nn.Conv2d(a, b, 2, stride=2), ResidualBlock(b)) for a, b in zip(channels, channels[1:]))
@@ -49,7 +64,10 @@ class ResidualUNet(nn.Module):
             x = down(x)
         for up, skip in zip(self.up, reversed(skips)):
             x = up(x, skip)
-        return inputs[:, 3:6] + self.output(x)
+        baseline, delta = inputs[:, 3:6], self.output(x)
+        if self.architecture == LEGACY_ARCHITECTURE:
+            return baseline + delta
+        return bounded_residual(baseline, delta)
 
 
 class FinishedModel(nn.Module):
@@ -58,14 +76,20 @@ class FinishedModel(nn.Module):
         self.model = model
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
-        return self.model(inputs).clamp(0, 1)
+        result = self.model(inputs)
+        return result.clamp(0, 1) if self.model.architecture == LEGACY_ARCHITECTURE else result
+
+
+def read_checkpoint(path: Path) -> dict:
+    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+    if checkpoint["architecture"] not in (ARCHITECTURE, LEGACY_ARCHITECTURE) or checkpoint["preprocessing"] != PREPROCESSING:
+        raise ValueError("checkpoint architecture or preprocessing version does not match this runtime")
+    return checkpoint
 
 
 def load_model(path: Path, device: torch.device) -> FinishedModel:
-    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
-    if checkpoint["architecture"] != ARCHITECTURE or checkpoint["preprocessing"] != PREPROCESSING:
-        raise ValueError("checkpoint architecture or preprocessing version does not match this runtime")
-    model = ResidualUNet(checkpoint["width"])
+    checkpoint = read_checkpoint(path)
+    model = ResidualUNet(checkpoint["width"], checkpoint["architecture"])
     model.load_state_dict(checkpoint["weights"])
     return FinishedModel(model).to(device).eval()
 

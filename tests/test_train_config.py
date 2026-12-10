@@ -22,6 +22,14 @@ class TrainingConfigTests(unittest.TestCase):
         self.assertEqual(args.run, Path("cli/run"))
         self.assertEqual((args.epochs, args.steps), (3, 7))
 
+    def test_resume_file_is_relative_to_toml_and_lr_can_be_overridden(self):
+        args, base = self._resolve('train = ["pairs/A"]\nrun = "out"\ntrain_only = true\nresume = "old/last.pt"\n',
+                                   "--lr", "0.0001")
+        self.assertEqual(args.resume, base / "old/last.pt")
+        self.assertIsNone(args.width)
+        self.assertTrue(args.override_lr)
+        self.assertEqual(args.lr, 1e-4)
+
     def test_explicit_validation_mode_replaces_the_config_mode(self):
         required = 'train = ["pairs/A"]\nrun = "out"\n'
         args, _ = self._resolve(required + 'train_only = true\n', "--val", "pairs/B")

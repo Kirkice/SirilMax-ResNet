@@ -59,7 +59,7 @@ $d = 'datasets/044_M15'
   --val datasets/pairs/M42 --run runs/heldout --device auto
 ```
 
-同一天区的不同夜晚、裁切或不同设备版本应使用相同的 `--field`，不能跨训练集与验证集。训练输出 `last.pt` 和 `metrics.jsonl`；提供验证集后，还会按验证 MAE 保存 `best.pt`、记录固定后期基线的 `baseline_val_mae`。除误差外，检查暗星、淡星云和背景假结构；公开数据不能代替独立的 Seestar 验证集。
+同一天区的不同夜晚、裁切或不同设备版本应使用相同的 `--field`，不能跨训练集与验证集。训练输出 `last.pt` 和 `metrics.jsonl`；提供验证集后，还会按训练目标对应的验证损失保存 `best.pt`、记录固定后期基线的 `baseline_val_mae`。除误差外，检查暗星、淡星云和背景假结构；公开数据不能代替独立的 Seestar 验证集。
 
 ## 训练配置
 
@@ -77,14 +77,42 @@ $d = 'datasets/044_M15'
 
 TOML 中的相对路径以配置文件所在目录为基准，命令行路径仍以当前目录为基准。不传 `--config` 时原有命令可照常使用。正式训练时删除 `train_only = true`，再设置 `val = ["../datasets/pairs/M42"]` 等独立天区的配对目录。
 
+### 续训与原尺寸推理
+
+用 `--resume`（或 TOML 的 `resume` 路径）加载已有 `last.pt`，并为新权重指定一个尚不存在的运行目录：
+
+```powershell
+& $py -m sirlimax train --config configs/train.toml --resume output/m15_24epochs/last.pt `
+  --epochs 4 --lr 0.0001 --run output/m15_finetune
+```
+
+`--epochs` 是在已有轮数上**再训多少轮**。新权重会保存 AdamW 状态，续训会恢复该状态；如果显式给出 `--lr` 或在 TOML 中设置 `lr`，则使用指定学习率。旧版只保存网络权重，加载时会提示重新初始化 AdamW。新目录的 `metrics.jsonl` 只记录本次运行的轮次。
+
+新版从头训练时使用带软过渡的有界残差，避免在网络后逐通道硬截断；`gradient_weight`（`--gradient-weight`，默认 `0.2`）控制对两个尺度 RGB 渐变的约束，`0` 只保留像素 MAE。旧权重仍用原来的映射推理和续训；要使用新映射，开始一次不带 `--resume` 的训练。
+
+要保留原始像素尺寸，叠加时用 `stack-rgb --bin 1`，配对时不要传 `--max-side`，并在原尺寸配对上裁块训练。`infer` 分块处理线性叠加 FITS，输出与该输入同尺寸。
+
+成片会补回源图紧凑星点中被模型削弱的局部高频对比，并从缺失的外侧覆盖边界向内渐隐。它不替换模型的背景调整，不填补未观测区域，也不能保证测光精度。`--baseline` 应用相同的覆盖渐隐，便于与网络成片对照。
+
 ## 部署与验证
 
-ONNX 文件只包含网络，输入为固定大小的 `NCHW float32` 六通道图块，由线性压缩 RGB 和基础 sRGB 各三通道组成。导出的 JSON 记录通道顺序、图块和重叠边距；Rust 接入时应复用或复现 [`preprocess`](sirlimax/images.py) 的整图预处理，而不是直接向 ONNX 传 FITS 像素。
+ONNX 文件只包含网络，输入为固定大小的 `NCHW float32` 六通道图块，由线性压缩 RGB 和基础 sRGB 各三通道组成。导出的 JSON 记录通道顺序、图块和重叠边距，以及整图后处理版本。Rust 接入时应复现 [`preprocess`](sirlimax/images.py) 的整图预处理，并在拼接后应用 [`postprocess`](sirlimax/postprocess.py) 的星点保护和覆盖渐隐；这些操作不在 ONNX 图中。
 
 ```powershell
 & $py -m unittest discover -s tests -v
 ```
 
+## 已发布的 M15 检查点
+
+[`models/m15-soft-tone-v2.pt`](models/m15-soft-tone-v2.pt) 是原尺寸 M15 的第 32 轮 PyTorch 检查点（24 轮训练 + 8 轮微调），包含模型权重和 AdamW 状态，可用于 `infer` 或 `train --resume`。训练数据来自 [Moana Project 的 M15 亮场与同源成片](https://erellaz.com/moana/open-datasets/m15/)，按 [Moana Project 数据条款](https://erellaz.com/moana/open-datasets/)署名。它只在 M15 上训练和检查，不是经过独立 Seestar 验证的通用模型。
+
+有原尺寸线性叠加 FITS 后可直接推理，例如：
+
+```powershell
+& $py -m sirlimax infer --source output/m15_fullres/source.fits `
+  --checkpoint models/m15-soft-tone-v2.pt --output output/m15-published.png
+```
+
 ## 数据与许可
 
-[下载清单](deep_sky_downloads.md)和 [CSV 索引](deep_sky_pairs.csv)记录了亮场包、同源成片与来源。代码使用 [MIT](LICENSE) 许可；第三方照片、亮场和校准数据不受本项目许可证授权，按各来源条款核对训练与发布权限。原始数据、权重和训练产物不纳入 Git。
+[下载清单](deep_sky_downloads.md)和 [CSV 索引](deep_sky_pairs.csv)记录了亮场包、同源成片与来源。代码使用 [MIT](LICENSE) 许可；第三方照片、亮场和校准数据不受本项目许可证授权，按各来源条款核对训练与发布权限。除上文点名的模型外，不提交原始数据、权重或 `output/`、`runs/` 下的试验产物。

@@ -5,5 +5,7 @@ build/
 dist/
 datasets/
 runs/
+/output/
 *.pt
+!/models/m15-soft-tone-v2.pt
 *.onnx

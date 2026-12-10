@@ -9,7 +9,7 @@ except ModuleNotFoundError:  # Python 3.10
 
 
 _OPTIONS = {
-    "epochs": (30, "number of epochs"),
+    "epochs": (30, "number of epochs, additional when resuming"),
     "steps": (100, "batches per epoch"),
     "batch": (4, "crops per batch"),
     "patch": (256, "crop side in pixels, divisible by 8"),
@@ -17,9 +17,10 @@ _OPTIONS = {
     "width": (32, "base number of U-Net channels"),
     "seed": (44, "random seed"),
     "lr": (3e-4, "AdamW learning rate"),
+    "gradient_weight": (0.2, "weight of the masked multiscale RGB gradient loss"),
     "device": ("auto", "auto, cpu, cuda or a PyTorch device string"),
 }
-_KEYS = {*_OPTIONS, "train", "val", "run", "train_only"}
+_KEYS = {*_OPTIONS, "train", "val", "run", "train_only", "resume"}
 
 
 def add_training_arguments(parser: ArgumentParser) -> None:
@@ -29,6 +30,7 @@ def add_training_arguments(parser: ArgumentParser) -> None:
     split.add_argument("--val", type=Path, nargs="+", metavar="PAIR")
     split.add_argument("--train-only", action="store_true", default=SUPPRESS, help="train without validation; produces last.pt only")
     parser.add_argument("--run", type=Path, help="new directory for weights and metrics")
+    parser.add_argument("--resume", type=Path, metavar="CHECKPOINT", help="continue from saved weights and optimizer state when available")
     for key, (default, description) in _OPTIONS.items():
         parser.add_argument("--" + key.replace("_", "-"), type=type(default), help=f"{description} (default: {default})")
 
@@ -48,13 +50,13 @@ def _load_config(path: Path) -> dict:
             if not isinstance(value, list) or not value or not all(isinstance(p, str) and p.strip() for p in value):
                 raise ValueError(f"{path}: {key} must be a nonempty array of paths")
             values[key] = [(base / p).resolve() for p in value]
-        elif key == "run":
+        elif key in {"run", "resume"}:
             if not isinstance(value, str) or not value.strip():
-                raise ValueError(f"{path}: run must be a nonempty path string")
+                raise ValueError(f"{path}: {key} must be a nonempty path string")
             values[key] = (base / value).resolve()
         else:
             expected = bool if key == "train_only" else type(_OPTIONS[key][0])
-            if type(value) is not expected and not (key == "lr" and type(value) is int):
+            if type(value) is not expected and not (expected is float and type(value) is int):
                 raise ValueError(f"{path}: {key} must be {expected.__name__}")
     return values
 
@@ -68,15 +70,21 @@ def resolve_training_args(args: Namespace) -> Namespace:
     elif "train_only" in overrides:
         values.pop("val", None)
     options = {key: spec[0] for key, spec in _OPTIONS.items()}
-    options.update(train=None, val=None, run=None, train_only=False)
+    options.update(train=None, val=None, run=None, train_only=False, resume=None)
     options.update(values)
     options.update(overrides)
+    if options["resume"] and "width" not in values and "width" not in overrides:
+        options["width"] = None
+    options["override_lr"] = "lr" in values or "lr" in overrides
+    options["override_gradient_weight"] = "gradient_weight" in values or "gradient_weight" in overrides
     if not options["train"] or options["run"] is None:
         raise ValueError("set train and run in the training config, or pass --train and --run")
     if bool(options["val"]) == options["train_only"]:
         raise ValueError("choose exactly one validation mode: --val / val, or --train-only / train_only = true")
     if not isfinite(options["lr"]) or options["lr"] <= 0:
         raise ValueError("learning rate must be finite and positive")
+    if not isfinite(options["gradient_weight"]) or options["gradient_weight"] < 0:
+        raise ValueError("gradient weight must be finite and nonnegative")
     if options["seed"] < 0:
         raise ValueError("seed must be nonnegative")
     return Namespace(**options)

@@ -6,7 +6,8 @@ import torch
 
 from .data import prepare_pair
 from .images import PREPROCESSING, preprocess, read_linear, write_finished
-from .model import ARCHITECTURE, check_tile, load_model, predict_tiled
+from .model import check_tile, load_model, predict_tiled
+from .postprocess import POSTPROCESSING, coverage_feather, protect_compact_sources
 from .stack import stack_rgb
 from .train_config import add_training_arguments, resolve_training_args
 from .training import get_device, train
@@ -34,10 +35,16 @@ def _infer(args) -> None:
     model = load_model(args.checkpoint, device)
     inputs, valid = preprocess(read_linear(args.source))
     result = predict_tiled(model, inputs, device, args.tile, args.halo)
-    result[~valid] = 0
+    baseline = inputs[..., 3:]
+    protect_compact_sources(result, baseline, valid)
+    fade = coverage_feather(valid)
+    if fade is not None:
+        result *= fade[..., None]
     write_finished(args.output, result)
     if args.baseline:
-        write_finished(args.baseline, inputs[..., 3:])
+        if fade is not None:
+            baseline *= fade[..., None]
+        write_finished(args.baseline, baseline)
 
 
 def _export(args) -> None:
@@ -51,7 +58,8 @@ def _export(args) -> None:
     torch.onnx.export(model, (torch.zeros((1, 6, args.tile, args.tile)),), str(args.output), input_names=["image"],
                       output_names=["enhanced"], opset_version=17, dynamo=False)
     onnx.checker.check_model(str(args.output))
-    meta = {"architecture": ARCHITECTURE, "preprocessing": PREPROCESSING, "layout": "NCHW float32",
+    meta = {"architecture": model.model.architecture, "preprocessing": PREPROCESSING, "layout": "NCHW float32",
+            "postprocessing": POSTPROCESSING,
             "input": {"name": "image", "shape": [1, 6, args.tile, args.tile], "channels": ["log_R", "log_G", "log_B", "sRGB_R", "sRGB_G", "sRGB_B"]},
             "output": {"name": "enhanced", "shape": [1, 3, args.tile, args.tile], "space": "sRGB", "range": [0, 1]},
             "tiling": {"tile": args.tile, "halo": args.halo, "core_stride": args.tile - 2 * args.halo, "image_border_padding": "edge"}}
