@@ -6,7 +6,7 @@
 
 ## 安装与 RTX 加速
 
-Windows PowerShell，在仓库根目录运行。已有 `.venv` 可跳过创建和安装：
+Windows PowerShell，在仓库根目录运行。已有 `.venv` 时可跳过创建；更新项目后重新安装依赖：
 
 ```powershell
 python -m venv .venv
@@ -60,6 +60,22 @@ $d = 'datasets/044_M15'
 ```
 
 同一天区的不同夜晚、裁切或不同设备版本应使用相同的 `--field`，不能跨训练集与验证集。训练输出 `last.pt` 和 `metrics.jsonl`；提供验证集后，还会按验证 MAE 保存 `best.pt`、记录固定后期基线的 `baseline_val_mae`。除误差外，检查暗星、淡星云和背景假结构；公开数据不能代替独立的 Seestar 验证集。
+
+## 训练配置
+
+在 [`configs/train.toml`](configs/train.toml) 里集中设置训练数据、验证模式、输出目录、轮数、步数、批大小、图块大小、学习率和设备。示例引用上面的 M15 配对，使用 `train_only = true`，不产生独立验证指标。
+
+```powershell
+& $py -m sirlimax train --config configs/train.toml
+```
+
+优先级是 **命令行 > TOML > 内置默认值**。例如改用 12 轮并写入新目录：
+
+```powershell
+& $py -m sirlimax train --config configs/train.toml --epochs 12 --run runs/m15_config_12
+```
+
+TOML 中的相对路径以配置文件所在目录为基准，命令行路径仍以当前目录为基准。不传 `--config` 时原有命令可照常使用。正式训练时删除 `train_only = true`，再设置 `val = ["../datasets/pairs/M42"]` 等独立天区的配对目录。
 
 ## 部署与验证
 

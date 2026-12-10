@@ -8,6 +8,7 @@ from .data import prepare_pair
 from .images import PREPROCESSING, preprocess, read_linear, write_finished
 from .model import ARCHITECTURE, check_tile, load_model, predict_tiled
 from .stack import stack_rgb
+from .train_config import add_training_arguments, resolve_training_args
 from .training import get_device, train
 
 
@@ -22,6 +23,10 @@ def _prepare(args) -> None:
     if args.output.exists():
         raise FileExistsError(args.output)
     prepare_pair(args.source, args.target, args.output, args.field, args.align, args.max_side)
+
+
+def _train(args) -> None:
+    train(resolve_training_args(args))
 
 
 def _infer(args) -> None:
@@ -78,22 +83,10 @@ def main() -> None:
     prep.add_argument("--max-side", type=int, help="optionally downsample the target grid to this longest side")
     prep.set_defaults(run_command=_prepare)
 
-    fit = cmds.add_parser("train", help="train on prepared pairs and compare to the fixed baseline on held-out fields")
-    fit.add_argument("--train", nargs="+", type=Path, required=True, metavar="PAIR")
-    split = fit.add_mutually_exclusive_group(required=True)
-    split.add_argument("--val", nargs="+", type=Path, metavar="PAIR")
-    split.add_argument("--train-only", action="store_true", help="explicitly run without validation; produces last.pt only")
-    fit.add_argument("--run", type=Path, required=True, help="new directory for weights and metrics")
-    fit.add_argument("--epochs", type=int, default=30)
-    fit.add_argument("--steps", type=int, default=100, help="batches per epoch")
-    fit.add_argument("--batch", type=int, default=4)
-    fit.add_argument("--patch", type=int, default=256)
-    fit.add_argument("--val-patches", type=int, default=16, help="maximum deterministic evaluation crops per field")
-    fit.add_argument("--width", type=int, default=32, help="base number of U-Net channels")
-    fit.add_argument("--seed", type=int, default=44)
-    fit.add_argument("--lr", type=float, default=3e-4)
-    fit.add_argument("--device", default="auto")
-    fit.set_defaults(run_command=train)
+    fit = cmds.add_parser("train", argument_default=argparse.SUPPRESS,
+                          help="train on prepared pairs and compare to the fixed baseline on held-out fields")
+    add_training_arguments(fit)
+    fit.set_defaults(run_command=_train)
 
     infer = cmds.add_parser("infer", help="enhance a linear FITS and save lossless 16-bit sRGB")
     infer.add_argument("--source", type=Path, required=True)

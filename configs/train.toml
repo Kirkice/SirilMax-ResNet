@@ -1,0 +1,17 @@
+# Paths are relative to this file. This example is a one-field smoke run.
+train = ["../datasets/044_M15/pair_preview"]
+run = "../runs/m15_config"
+
+# For a real validation run, remove train_only and set val to distinct fields.
+train_only = true
+
+# Start a new run directory on every invocation.
+epochs = 8
+steps = 15
+batch = 2
+patch = 96
+val_patches = 16
+width = 32
+seed = 44
+lr = 0.0003
+device = "auto"

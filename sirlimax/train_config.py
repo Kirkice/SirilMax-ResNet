@@ -1,0 +1,82 @@
+from argparse import SUPPRESS, ArgumentParser, Namespace
+from math import isfinite
+from pathlib import Path
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10
+    import tomli as tomllib
+
+
+_OPTIONS = {
+    "epochs": (30, "number of epochs"),
+    "steps": (100, "batches per epoch"),
+    "batch": (4, "crops per batch"),
+    "patch": (256, "crop side in pixels, divisible by 8"),
+    "val_patches": (16, "maximum deterministic evaluation crops per field"),
+    "width": (32, "base number of U-Net channels"),
+    "seed": (44, "random seed"),
+    "lr": (3e-4, "AdamW learning rate"),
+    "device": ("auto", "auto, cpu, cuda or a PyTorch device string"),
+}
+_KEYS = {*_OPTIONS, "train", "val", "run", "train_only"}
+
+
+def add_training_arguments(parser: ArgumentParser) -> None:
+    parser.add_argument("--config", type=Path, help="TOML training config; explicit CLI arguments take precedence")
+    parser.add_argument("--train", type=Path, nargs="+", metavar="PAIR")
+    split = parser.add_mutually_exclusive_group()
+    split.add_argument("--val", type=Path, nargs="+", metavar="PAIR")
+    split.add_argument("--train-only", action="store_true", default=SUPPRESS, help="train without validation; produces last.pt only")
+    parser.add_argument("--run", type=Path, help="new directory for weights and metrics")
+    for key, (default, description) in _OPTIONS.items():
+        parser.add_argument("--" + key.replace("_", "-"), type=type(default), help=f"{description} (default: {default})")
+
+
+def _load_config(path: Path) -> dict:
+    try:
+        with path.open("rb") as stream:
+            values = tomllib.load(stream)
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(f"{path}: invalid training TOML: {exc}") from exc
+    unknown = values.keys() - _KEYS
+    if unknown:
+        raise ValueError(f"{path}: unknown training config key(s): {', '.join(sorted(unknown))}")
+    base = path.resolve().parent
+    for key, value in values.items():
+        if key in {"train", "val"}:
+            if not isinstance(value, list) or not value or not all(isinstance(p, str) and p.strip() for p in value):
+                raise ValueError(f"{path}: {key} must be a nonempty array of paths")
+            values[key] = [(base / p).resolve() for p in value]
+        elif key == "run":
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{path}: run must be a nonempty path string")
+            values[key] = (base / value).resolve()
+        else:
+            expected = bool if key == "train_only" else type(_OPTIONS[key][0])
+            if type(value) is not expected and not (key == "lr" and type(value) is int):
+                raise ValueError(f"{path}: {key} must be {expected.__name__}")
+    return values
+
+
+def resolve_training_args(args: Namespace) -> Namespace:
+    config = getattr(args, "config", None)
+    values = _load_config(config) if config else {}
+    overrides = {k: v for k, v in vars(args).items() if k in _KEYS}
+    if "val" in overrides:
+        values.pop("train_only", None)
+    elif "train_only" in overrides:
+        values.pop("val", None)
+    options = {key: spec[0] for key, spec in _OPTIONS.items()}
+    options.update(train=None, val=None, run=None, train_only=False)
+    options.update(values)
+    options.update(overrides)
+    if not options["train"] or options["run"] is None:
+        raise ValueError("set train and run in the training config, or pass --train and --run")
+    if bool(options["val"]) == options["train_only"]:
+        raise ValueError("choose exactly one validation mode: --val / val, or --train-only / train_only = true")
+    if not isfinite(options["lr"]) or options["lr"] <= 0:
+        raise ValueError("learning rate must be finite and positive")
+    if options["seed"] < 0:
+        raise ValueError("seed must be nonnegative")
+    return Namespace(**options)
